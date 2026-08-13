@@ -751,3 +751,68 @@ func TestAmendGenerateUsesDiffAmendNotDiff(t *testing.T) {
 		t.Errorf("prompt = %q, want the amended commit's own change (DiffAmend, not Diff)", runner.prompt)
 	}
 }
+
+// I7: a post-commit hook that leaves an index.lock behind breaks the cleanup
+// that unmarks the intent-to-add. That must not stop the push the user asked
+// for: the commit has already landed, so push runs anyway, the cleanup error is
+// preserved, and the view shows it.
+func TestPushStillRunsWhenCleanupFails(t *testing.T) {
+	dir := gitInit(t)
+	writeRepoFile(t, dir, "a.go", "one\n")
+	commitAllRepo(t, dir, "init")
+
+	remote := t.TempDir()
+	gitRun(t, remote, "init", "--bare", "--quiet")
+	gitRun(t, dir, "remote", "add", "origin", remote)
+	gitRun(t, dir, "push", "--quiet", "-u", "origin", "master")
+
+	// The post-commit hook leaves a stale index.lock, so the cleanup's
+	// `git reset` cannot take the index lock and fails.
+	writeHook(t, dir, "post-commit", "touch .git/index.lock")
+	writeRepoFile(t, dir, "new.go", "package main\n")
+
+	repo, err := git.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(repo, config.Config{}, &fakeRunner{})
+	m.width, m.height = 100, 30
+	m = update(m, statusMsg{
+		files:  []git.FileChange{{Path: "new.go", Index: '?', Worktree: '?'}},
+		branch: git.Branch{Name: "master"},
+	})
+	m.msgInput.SetValue("add new")
+
+	_, cmd := m.Update(key("P"))
+	if cmd == nil {
+		t.Fatal("P produced no command")
+	}
+	msg := drain(t, cmd)
+	cm, ok := msg.(committedMsg)
+	if !ok {
+		t.Fatalf("msg = %#v, want committedMsg", msg)
+	}
+	if cm.err == nil {
+		t.Error("cleanup failure not carried on committedMsg")
+	}
+	if !strings.Contains(cm.summary, "pushed") {
+		t.Errorf("summary = %q, want the push to have run", cm.summary)
+	}
+
+	// The remote received the commit despite the cleanup failure.
+	if got := strings.TrimSpace(gitRun(t, remote, "log", "master", "-1", "--format=%s")); got != "add new" {
+		t.Errorf("remote master = %q, want the pushed commit", got)
+	}
+
+	after, refresh := m.Update(cm)
+	if refresh == nil {
+		t.Error("the cleanup failure skipped the status refresh")
+	}
+	am := after.(Model)
+	if am.message() != "" {
+		t.Errorf("message = %q, want it cleared — the commit landed", am.message())
+	}
+	if am.err == nil {
+		t.Error("cleanup failure not shown in the view")
+	}
+}

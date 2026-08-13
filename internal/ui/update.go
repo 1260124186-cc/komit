@@ -476,15 +476,21 @@ func (m *Model) commit(push bool) tea.Cmd {
 			summary = "amended HEAD"
 		}
 		// Past this point the commit has landed, so nothing may report an errMsg:
-		// it would keep the message and amend flag as if it had not.
-		if err := unmark(nil); err != nil {
-			return committedMsg{summary: summary, err: err}
+		// it would keep the message and amend flag as if it had not. A cleanup
+		// failure (e.g. a post-commit hook left an index.lock behind) must not
+		// stop the push the user asked for — collect it and keep going.
+		var cleanupErr error
+		if cerr := unmark(nil); cerr != nil {
+			cleanupErr = cerr
 		}
 		if push {
 			if err := repo.Push(); err != nil {
-				return committedMsg{summary: summary + ", push failed", err: err}
+				return committedMsg{summary: summary + ", push failed", err: errors.Join(cleanupErr, err)}
 			}
 			summary += " and pushed"
+		}
+		if cleanupErr != nil {
+			return committedMsg{summary: summary, err: cleanupErr}
 		}
 		return committedMsg{summary: summary}
 	})

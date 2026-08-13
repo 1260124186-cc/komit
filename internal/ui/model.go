@@ -114,8 +114,9 @@ type generatedMsg struct {
 	epoch   int
 }
 
-// committedMsg reports a finished commit; err is set when the push that
-// followed it failed, which does not undo the commit.
+// committedMsg reports a finished commit; err is set when the cleanup that
+// unmarked intent-to-add failed or when the push that followed it failed.
+// Neither undoes the commit, so the summary still says it landed.
 type committedMsg struct {
 	summary string
 	err     error
